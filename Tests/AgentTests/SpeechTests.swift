@@ -88,13 +88,13 @@ extension SpeechTests {
             let hearing = Hearing()
             let tap = try #require(MicTap(source: format, target: mono, feed: feed, hearing: hearing))
             // Not a copy: macOS 27.0 leaves out half of an interleaved one.
-            tap.push(AVReadOnlyAudioPCMBuffer(unsafeRetaining: input))
+            tap.push(input)
             tap.end()
             #expect(hearing.meter(at: ProcessInfo.processInfo.systemUptime) == 0.25)
             var results = stream.makeAsyncIterator()
             let output = try #require(await results.next())
-            #expect(output.bufferFormat == mono)
-            #expect(output.bufferDuration.seconds == 256.0 / 16000)
+            #expect(output.buffer.format == mono)
+            #expect(CMTime(value: CMTimeValue(output.buffer.frameLength), timescale: CMTimeScale(output.buffer.format.sampleRate)).seconds == 256.0 / 16000)
         }
     }
 
@@ -248,7 +248,7 @@ extension SpeechTests {
     for _ in 0..<buffers {
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 4_800))
         buffer.frameLength = 4_800
-        tap.push(AVReadOnlyAudioPCMBuffer(copying: buffer))
+        tap.push(buffer)
     }
     try await Task.sleep(for: .milliseconds(100))
     #expect(!ended.withLock { $0 })

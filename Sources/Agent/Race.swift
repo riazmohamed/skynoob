@@ -69,8 +69,11 @@ package enum Race {
     static let corrections = ["brite horizen": "Bright horizon"]
     static let corner = CGRect(x: 1062, y: 92, width: 64, height: 64)
     /// Six rows of sixteen squares, drawn on a canvas: none is on the list of controls. The pattern wanted is the last row and every second one above it.
-    static let squares = (0..<96).map { CGRect(x: 104 + $0 % 16 * 62, y: 180 + $0 / 16 * 78, width: 60, height: 76) }
-    static let pattern = Set(80..<96).union(stride(from: 64, to: 80, by: 2))
+    static let squares: [CGRect] = (0..<96).map { (spot: Int) -> CGRect in
+        let x: Int = 104 + spot % 16 * 62, y: Int = 180 + spot / 16 * 78
+        return CGRect(x: x, y: y, width: 60, height: 76)
+    }
+    static let pattern = Set<Int>(80..<96).union(Array<Int>(stride(from: 64, to: 80, by: 2)))
     /// The rows as notes, and the opening of Ode to Joy. Asked for by name alone, the writer wants a public-domain score first.
     static let scale = ["A", "G", "F", "E", "D", "C"], ode = "E E F G G F E D C C D E E D D".split(separator: " ").map(String.init)
     static let apps = ["Canva", "Video Library", "Notes", "Studio List", "Projects", "Photo Shelf", "Browser"]

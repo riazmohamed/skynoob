@@ -96,25 +96,26 @@ final class MicTap: @unchecked Sendable {
     func install(on engine: AVAudioEngine, processing: Bool) throws {
         if processing {
             // An empty mixer gives echo cancellation a playback clock without routing the microphone to the speakers.
-            try engine.connectNode(engine.mainMixerNode, to: engine.outputNode, format: source)
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: source)
         }
-        try engine.inputNode.installAudioTap(onBus: 0, bufferSize: 2048, format: source) { [self] buffer, _ in push(buffer) }
+        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: source) { [self] buffer, _ in push(buffer) }
     }
-    func push(_ buffer: AVReadOnlyAudioPCMBuffer) {
-        guard buffer.frameLength > 0, case .float(let samples) = buffer.channelData(0),
-              let single = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: AVAudioFrameCount(buffer.frameLength)),
+    func push(_ buffer: AVAudioPCMBuffer) {
+        let count = Int(buffer.frameLength)
+        guard count > 0, let samples = buffer.floatChannelData?[0],
+              let single = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength),
               let voice = single.floatChannelData?[0] else { return }
-        single.frameLength = AVAudioFrameCount(buffer.frameLength)
+        single.frameLength = buffer.frameLength
         let stride = buffer.stride
         var sum: Float = 0
-        for index in 0..<buffer.frameLength {
+        for index in 0..<count {
             let sample = samples[index * stride]
             voice[index] = sample
             sum += sample * sample
         }
         if let hearing {
             frames += Double(buffer.frameLength)
-            hearing.feed(level: (sum / Float(buffer.frameLength)).squareRoot(), audioEnd: frames / mono.sampleRate,
+            hearing.feed(level: (sum / Float(count)).squareRoot(), audioEnd: frames / mono.sampleRate,
                          length: Double(buffer.frameLength) / mono.sampleRate, now: ProcessInfo.processInfo.systemUptime)
         }
         let room = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / mono.sampleRate) + 32
@@ -138,14 +139,10 @@ package actor SpeechInput {
     private let wantsEchoCancel: Bool
     /// True once the microphone is running with the Mac's own sound cancelled out of it.
     package nonisolated let cancelsEcho = Mutex(false)
-    private var provider: CaptureInputSequenceProvider?
     private var analyzer: SpeechAnalyzer?
     private var stopped = false
     private let firstBuffer = Mutex<Double?>(nil)
-    var power: Float? {
-        provider?.captureAudioDataOutput.connections.flatMap(\.audioChannels).filter(\.isEnabled)
-            .map(\.averagePowerLevel).filter(\.isFinite).max()
-    }
+    var power: Float? { nil }
     private let fast: Bool
     private let settings: DictationSettings?
     private var dictating = false, hinted = [String](), language = "en"
@@ -360,7 +357,7 @@ package actor SpeechInput {
             await AVCaptureDevice.requestAccess(for: .audio)
         }
         guard allowed else { throw Issue("Microphone is off", advice: "Turn on Skynoob in System Settings.", fix: .open("Open Settings", Doors.microphone)) }
-        guard let mic = AVCaptureDevice.default(for: .audio) else { throw Issue("No microphone found", advice: "Connect one and try again.") }
+        guard AVCaptureDevice.default(for: .audio) != nil else { throw Issue("No microphone found", advice: "Connect one and try again.") }
         try Task.checkCancellation()
         let engine = try await Self.makeAnalyzer(for: modules)
         if dictation != nil, let settings {
@@ -384,24 +381,8 @@ package actor SpeechInput {
             try await listen(ears, origin: origin, receive: receive)
             return
         }
-        let capture = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: modules)
-        try Task.checkCancellation()
-        guard !stopped else { return }
-        provider = capture
-        try await engine.start(inputSequence: capture.analyzerInputs.map { [weak self] input in
-            self?.firstBuffer.withLock { time in
-                if time == nil { time = input.bufferStartTime?.seconds ?? 0 }
-            }
-            audioDuration?(input.bufferDuration.seconds)
-            return input
-        })
-        try Task.checkCancellation()
-        guard !stopped else { return }
-        let origin = ProcessInfo.processInfo.systemUptime
-        capture.captureSession.startRunning()
-        guard capture.captureSession.isRunning else { throw Issue("Microphone failed to start.") }
-        await ready()
-        try await listen(ears, origin: origin, receive: receive)
+        // The unprocessed capture provider needs macOS 27.
+        throw Issue("--raw-mic needs macOS 27.")
     }
 
     static func completeWords(_ words: [Fragment], transcript: Fragment) -> [Fragment] {
@@ -479,8 +460,6 @@ package actor SpeechInput {
     package func stop() async {
         stopped = true
         stopVoice()
-        provider?.captureSession.stopRunning()
-        provider = nil
         await analyzer?.cancelAndFinishNow()
         analyzer = nil
     }

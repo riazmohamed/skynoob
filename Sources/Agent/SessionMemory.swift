@@ -50,8 +50,13 @@ struct MemoryTask: Codable, Sendable {
     var record: String {
         let deeds = deeds
         guard deeds.count < steps.count else { return transcript }
-        return (heading + ["What it did:"] + deeds + ["Every step in full:"] + steps
-                + (pending.map { ["No receipt; may already have run: \($0)"] } ?? [])).joined(separator: "\n")
+        let unsure: [String] = pending.map { ["No receipt; may already have run: \($0)"] } ?? []
+        var lines: [String] = heading + ["What it did:"]
+        lines += deeds
+        lines += ["Every step in full:"]
+        lines += steps
+        lines += unsure
+        return lines.joined(separator: "\n")
     }
 }
 

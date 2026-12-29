@@ -292,8 +292,10 @@ extension InkTests {
         #expect(InkLook.over([20], asking: true) == .question && InkLook.over(nil, asking: true) == .question)
         for look in [InkLook.dark, .light, .question] {
             let values = [look.fill, look.text].compactMap { $0.usingColorSpace(.sRGB) }.map { color in
-                zip([color.redComponent, color.greenComponent, color.blueComponent], [0.2126, 0.7152, 0.0722]).reduce(0.05) { sum, part in
-                    sum + part.1 * (part.0 <= 0.04045 ? part.0 / 12.92 : pow((part.0 + 0.055) / 1.055, 2.4))
+                zip([color.redComponent, color.greenComponent, color.blueComponent], [0.2126, 0.7152, 0.0722]).reduce(0.05) { (sum: Double, part: (CGFloat, Double)) -> Double in
+                    let value = Double(part.0)
+                    let linear: Double = value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+                    return sum + part.1 * linear
                 }
             }
             #expect(values.count == 2 && (values.max() ?? 0) / (values.min() ?? 1) > 7)

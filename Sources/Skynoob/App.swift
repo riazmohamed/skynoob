@@ -572,7 +572,8 @@ import ServiceManagement
             if agent?.busy == true { mode = typed ? .typedWork : .working }
         case .working(let note): message = note; mode = typed ? .typedWork : .working
         case .asking(let question):
-            message = question; if speech == nil { mode = .reply }
+            // Nobody is there to answer a scripted run, so it ends with the question as its last line.
+            message = question; ended = scripted; if speech == nil { mode = .reply }
             if tuning.keeps, let speech { Task { await speech.settle() } }
             offerYes(to: question)
         case .yielded: message = "You took over · queue paused"; ended = scripted

@@ -168,7 +168,6 @@ import QuartzCore
 
     init() {
         super.init(radius: 21)
-        effectIsInteractive = true
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
         field.font = HaloInk.request; field.textColor = .labelColor; field.usesSingleLineMode = true
         field.setAccessibilityLabel("Ask Skynoob")

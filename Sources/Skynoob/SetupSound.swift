@@ -35,7 +35,7 @@ import AVFoundation
         let node = Self.source(music, format)
         engine.attach(node)
         do {
-            try engine.connectNode(node, to: engine.mainMixerNode, format: format)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
             try engine.start()
         } catch { engine.detach(node); return }
         self.music = music

@@ -46,7 +46,7 @@ private final class SoundFeed: NSObject, SCStreamOutput, SCStreamDelegate, @unch
             let before = quiet
             quiet = silent ? quiet + Double(buffer.frameLength) / format.sampleRate : 0
             if before < 1.5, quiet >= 1.5 { paused() }
-            if quiet < 1.5 { tap.push(AVReadOnlyAudioPCMBuffer(copying: buffer)) }
+            if quiet < 1.5 { tap.push(buffer) }
         }
     }
     func stream(_ stream: SCStream, didStopWithError error: any Error) { tap.end() }

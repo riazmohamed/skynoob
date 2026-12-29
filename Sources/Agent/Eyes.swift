@@ -163,15 +163,15 @@ package final class Eyes: Sendable {
     package func forget(next: Bool = false) {
         listing.withLock { $0 = (nil, Marks.now) }
         guard next, ready, let frame = feed.withLock({ $0 })?.newest else { return }
-        nonisolated(unsafe) let buffer = frame.buffer
-        remember(buffer)
-        let mark = Task.detached(priority: .userInitiated) { Self.mark(of: buffer) }
+        let still = StillFrame(buffer: frame.buffer)
+        remember(frame.buffer)
+        let mark = Task.detached(priority: .userInitiated) { Self.mark(of: still.buffer) }
         glimpse.withLock { $0 = (frame.at, mark) }
     }
     @discardableResult private func remember(_ frame: CVPixelBuffer) -> Task<Sketch, Never>? {
         guard ready else { return nil }
-        nonisolated(unsafe) let buffer = frame
-        let before = Task.detached(priority: .userInitiated) { Sketch(buffer) }
+        let still = StillFrame(buffer: frame)
+        let before = Task.detached(priority: .userInitiated) { Sketch(still.buffer) }
         motion.withLock { $0.before = before }
         return before
     }
@@ -720,3 +720,6 @@ extension Shot {
         return copy
     }
 }
+
+/// A finished frame from the screen stream, which nothing writes to again, so any task may read it.
+struct StillFrame: @unchecked Sendable { let buffer: CVPixelBuffer }

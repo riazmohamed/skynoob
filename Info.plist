@@ -8,7 +8,7 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.1.2</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>LSMinimumSystemVersion</key><string>27.0</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 <key>NSScreenCaptureUsageDescription</key><string>Read visible controls while listening to carry out your requests. What the Mac plays is heard only if you turn that on.</string>
 <key>NSMicrophoneUsageDescription</key><string>Listen for spoken desktop requests while the mic is on.</string>

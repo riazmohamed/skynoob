@@ -363,20 +363,15 @@ package struct DecisionBrain: Brain {
         await each(lead)
         // A step taken from the list went ahead of the same question asked with the picture. When that answer names the same step and
         // says the request ends with it, that ends it: the writer's reply would say the same later. Whichever speaks first is followed.
-        let ended = Mutex(false), bySight = Mutex(false)
-        func claim() -> Bool {
-            ended.withLock { was in
-                defer { was = true }
-                return !was
-            }
-        }
+        let ended = Flag(), bySight = Flag()
+        @Sendable func claim() -> Bool { ended.raise() }
         let seeing: Task<Void, Never>? = result.sight.map { sight in
             Task { [writing, lead] in
                 guard let seen = try? await sight.value, !Task.isCancelled else { return }
                 guard let named = seen.steps?.first, named.move.matches(lead.move, in: shot) else { Marks.remark("picture differed"); return }
                 Marks.remark("picture agreed")
                 guard seen.steps?.count == 2, let last = seen.steps?.last, case .done = last.move, claim() else { return }
-                bySight.withLock { $0 = true }
+                _ = bySight.raise()
                 writing?.cancel()
                 await each(last)
             }
@@ -401,11 +396,11 @@ package struct DecisionBrain: Brain {
             }
         } catch is CancellationError {
             // The answer that saw the picture ended the request and stopped the writer: that is an end, not a cancelled look.
-            guard bySight.withLock({ $0 }) else { throw CancellationError() }
+            guard bySight.raised else { throw CancellationError() }
         }
         // The look was answered. A writer that fails late ends only its own part.
         catch { Marks.remark("writer's plan lost") }
-        if bySight.withLock({ $0 }) { await seeing?.value }
+        if bySight.raised { await seeing?.value }
     }
 
     /// The step is the writer's: passes on its reply, and notes what the race between the two cost.
@@ -840,5 +835,18 @@ package struct DecisionBrain: Brain {
         let needsLook = step.decisionFollowup || choice == "hover" || (!tuning.finish && step.nextLook == .writer)
         let finished = !sightless && !turn.speaking && !needsLook && (reply.answers["last"]?.noul ?? 0) >= 0.8
         return Resolved(steps: finished ? [step, Step(.done(""))] : [step], why: nil, weakest: weakest, weak: nil)
+    }
+}
+
+/// A switch several tasks may turn on, once. Xcode 26 does not let a local `Mutex` be shared with a task.
+private final class Flag: Sendable {
+    private let state = Mutex(false)
+    var raised: Bool { state.withLock { $0 } }
+    /// True only for the first to raise it.
+    func raise() -> Bool {
+        state.withLock { was in
+            defer { was = true }
+            return !was
+        }
     }
 }

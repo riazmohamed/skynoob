@@ -15,6 +15,7 @@ import QuartzCore
     private var shown: MicMode?
     private var target: HaloLayout.Control?
     private var typing = false
+    private var submittingScroll = false
     private var draft: DirectAgent.Draft?
     var fieldLabel: String { draft?.label ?? owner?.typeLabel ?? "Type a request" }
     var typeLabel: String { owner?.typeLabel ?? "Type a request" }
@@ -158,6 +159,7 @@ import QuartzCore
     }
 
     private func refresh() {
+        guard !submittingScroll else { return }
         let mode = activity.presented(editing: typing, hovering: hovering, warning: alerts.contains { $0.warning })
         display(menuPanel.isVisible ? .menu : mode)
     }
@@ -282,9 +284,13 @@ import QuartzCore
         refresh()
     }
     func submit(_ text: String) {
-        guard let owner, let draft, owner.submit(text, for: draft) else { return }
+        guard let owner, let draft else { return }
+        // A wheel event needs no keyboard focus. Draw the latest status once, after returning the keys.
+        submittingScroll = draft.startsScroll(text)
+        defer { if submittingScroll { submittingScroll = false; refresh() } }
+        guard owner.submit(text, for: draft) else { return }
         blur(); self.draft = nil; bar.clear()
-        render(owner.questioning ? .reply : .typedWork)
+        if !submittingScroll { render(owner.questioning ? .reply : .typedWork) }
     }
 
     /// `pending` is for something still going on: the next notice takes its place.

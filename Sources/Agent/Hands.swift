@@ -76,7 +76,11 @@ import ApplicationServices
     private func gap(_ seconds: Double) async throws {
         if pause.exact { clear = Marks.now + seconds } else { try await pause(seconds) }
     }
-    private func cleared() async throws { try await pause(clear - Marks.now) }
+    private func cleared() async throws {
+        try Task.checkCancellation()
+        let remaining = clear - Marks.now
+        if remaining > 0 { try await pause(remaining) }
+    }
     /// Keeps a hover alive: pages hide what the cursor revealed when it stops moving.
     private var resting: Task<Void, Never>?
     package func rest() {
@@ -108,7 +112,7 @@ import ApplicationServices
     }
 
     private func find(_ point: CGPoint) throws -> (aim: Aim?, element: AXUIElement?, hosted: HostedControl?) {
-        let element = Reach.element(at: point)
+        let element = Reach.meant(at: point)
         let hosted = element.flatMap(HostedControl.init)
         let aim = Reach.aim(at: point, element: hosted?.window ?? element)
         guard aim != nil || element != nil else { throw Issue("nothing is there to act on") }
@@ -377,6 +381,12 @@ import ApplicationServices
         return "scrolled in \(name(aim.pid))"
     }
 
+    /// Fast at first and slowing down, like a flick: what they asked to see comes at once, and it still glides to its place.
+    nonisolated static func moves(dx: Int, dy: Int) -> [(dx: Int, dy: Int)] {
+        let count = max(1, min(60, max(abs(dx), abs(dy)) / 96))
+        func gone(_ far: Int, _ index: Int) -> Int { far - far * (count - index) * (count - index) / (count * count) }
+        return (1...count).map { (gone(dx, $0) - gone(dx, $0 - 1), gone(dy, $0) - gone(dy, $0 - 1)) }
+    }
     private func glide(_ raw: CGPoint, dx: Int, dy: Int, token: Int) async throws -> String {
         let point = raw.whole
         let (found, _, hosted) = try find(point)
@@ -387,11 +397,10 @@ import ApplicationServices
             return "scrolled in \(name(aim.pid))"
         }
         // The whole distance in small moves, the way a trackpad sends it, so the app scrolls exactly that far.
-        let moves = max(1, min(60, max(abs(dx), abs(dy)) / 48))
-        for index in 1...moves {
-            let x = dx * index / moves - dx * (index - 1) / moves, y = dy * index / moves - dy * (index - 1) / moves
-            guard Reach.wheel(point, to: aim, dx: Int32(-x), dy: Int32(-y), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
-            if index < moves { try await pause(0.006) } else { try await gap(0.006) }
+        let moves = Self.moves(dx: dx, dy: dy)
+        for (index, move) in moves.enumerated() {
+            guard Reach.wheel(point, to: aim, dx: Int32(-move.dx), dy: Int32(-move.dy), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
+            if index < moves.count - 1 { try await pause(0.006) } else { try await gap(0.006) }
             try input.check(token)
         }
         return "scrolled in \(name(aim.pid))"
@@ -533,16 +542,19 @@ extension Hands {
         target = aim.pid
         if !right, input.aim == nil { try await wake(aim, at: point) }
         guard Reach.mouse(.mouseMoved, point, to: aim, flags: input.flags.union(modifiers)) else { throw Issue("Could not reach the window") }
-        try await pause(path.count > 1 ? pointer.arrival : 0.02)
+        // A plain click in the foreground already has an ordered event queue. Keep the delays for drags, holds and background windows.
+        let quick = pause.exact && existing != nil && !right && count == 1 && NSWorkspace.shared.frontmostApplication?.processIdentifier == aim.pid
+        if !quick { try await pause(path.count > 1 ? pointer.arrival : 0.02) }
         for click in 1...count {
             try input.check(token)
             try input.begin(aim)
             try input.down(point, right: right, modifiers: modifiers, count: click)
             guard let duration else { return input.status }
             if path.count > 1 { try await input.path(Array(path.dropFirst())) }
-            try await pause(Double(duration) / 1000)
+            if !quick { try await pause(Double(duration) / 1000) }
             try input.check(token)
             try input.up(right)
+            if quick { try await gap(Double(duration) / 1000) }
             if click < count { try await pause(0.07) }
         }
         return "sent gesture to " + name(aim.pid)

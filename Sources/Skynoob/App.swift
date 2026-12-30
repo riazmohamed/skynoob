@@ -403,7 +403,12 @@ import ServiceManagement
         agent.standing = isolated ? "" : defaults.string(forKey: "instructions") ?? ""
         holdSound(for: agent)
         agent.beat = Pause(exact: tuning.brisk)
-        if tuning.ready { agent.anticipate = { Task { await eyes.prepare(target: hands.target) } } }
+        if tuning.ready {
+            agent.anticipate = {
+                let target = hands.target
+                Task.detached(priority: .userInitiated) { await eyes.prepare(target: target) }
+            }
+        }
         agent.asksAhead = tuning.ahead; agent.during = tuning.during; agent.onward = tuning.onward
         agent.waitsForWords = tuning.caught; agent.countsFromVoice = tuning.silence
         agent.creditsQueuedWait = tuning.deadline
@@ -415,12 +420,15 @@ import ServiceManagement
         if tuning.seek || tuning.read {
             let seeker = LocalSeek(pane: { Panes.pane(at: $0) }, read: { await eyes.words(in: $0) }, look: { eyes.patch($0) },
                                      changed: { before, rect in await eyes.changed(from: before, in: rect, within: 0.25) }, rest: { await eyes.still(in: $0, for: 0.1, most: 0.6) })
-            seeker.owner = { Reach.owner(at: $0) }
+            seeker.owner = { Reach.meantOwner(at: $0) }
             agent.seeker = seeker
         }
         var shortcuts = [any Shortcuts]()
         if tuning.scroll {
-            shortcuts.append(LocalScroll(pages: tuning.pages, look: { eyes.patch($0) }, changed: { before, rect in await eyes.changed(from: before, in: rect) }))
+            let scroll = LocalScroll(pages: tuning.pages, ready: { await eyes.readyToWatch() }, look: { eyes.patch($0) },
+                                     changed: { before, rect in await eyes.changed(from: before, in: rect) })
+            scroll.waitingForFrame = { eyes.waitingForFrame }
+            shortcuts.append(scroll)
         }
         if tuning.instant { shortcuts += [LocalCommand(eyes: eyes), LocalOpen(eyes: eyes, target: { hands.target })] }
         if tuning.named { shortcuts.append(LocalPress(eyes: eyes, target: { hands.target })) }

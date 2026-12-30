@@ -44,15 +44,17 @@ package struct PressAsk: Equatable, Sendable {
     package var name: String
     package var short: String?
     var kinds = Set<String>()
+    /// “Turn on”, “turn off”, “choose”: only a switch or a choice that is not that way already will do.
+    var wants: Bool?
 }
 
 package enum PressWords {
     private static let verbs: Set<String> = ["click", "press", "tap", "hit", "push"]
     private static let buttons: Set<String> = ["Button", "MenuButton", "PopUpButton", "Link", "Control"]
     private static let nouns: [(words: [String], kinds: Set<String>)] = [
-        (["button"], buttons), (["icon"], buttons), (["link"], ["Link"]), (["tab"], ["Tab", "PageTab", "RadioButton", "Link", "Button"]),
+        (["radio", "button"], ["RadioButton"]), (["button"], buttons), (["icon"], buttons), (["link"], ["Link"]), (["tab"], ["Tab", "PageTab", "RadioButton", "Link", "Button"]),
         (["check", "box"], ["CheckBox"]), (["checkbox"], ["CheckBox"]), (["switch"], ["Switch", "CheckBox"]), (["toggle"], ["Switch", "CheckBox"]),
-        (["radio", "button"], ["RadioButton"]), (["field"], fields), (["box"], fields), (["bar"], fields)
+        (["field"], fields), (["box"], fields), (["bar"], fields)
     ]
     private static let fields: Set<String> = ["TextField", "TextArea", "SearchField", "ComboBox"]
     /// Words that point at something instead of naming it.
@@ -67,20 +69,46 @@ package enum PressWords {
         "trash", "reset", "wipe", "uninstall", "confirm"
     ]
 
+    private static let switches: Set<String> = ["CheckBox", "Switch"]
+    /// “Turn on Wi-Fi”, “turn Wi-Fi off”, “untick Remember me”, “choose Weekly”: what is left after the verb, which way, and on what.
+    private static func setting(_ words: [String]) -> (rest: [String], on: Bool, kinds: Set<String>)? {
+        guard let verb = words.first, words.count > 1 else { return nil }
+        let rest = Array(words.dropFirst())
+        switch verb {
+        case "enable", "tick": return (rest, true, switches)
+        case "disable", "untick", "uncheck": return (rest, false, switches)
+        // “Check my email” means something else.
+        case "check": return ["box", "checkbox"].contains(rest.last) ? (rest, true, switches) : nil
+        case "select", "choose", "pick": return (rest, true, ["RadioButton"])
+        case "turn", "switch":
+            guard rest.count > 1 else { return nil }
+            if let way = ways[rest[0]] { return (Array(rest.dropFirst()), way, switches) }
+            return ways[rest[rest.count - 1]].map { (rest.dropLast(), $0, switches) }
+        default: return nil
+        }
+    }
+    private static let ways = ["on": true, "off": false]
+
     package static func parse(_ text: String) -> PressAsk? {
         var words = Plain.request(text)
-        guard let verb = words.first, verbs.contains(verb) else { return nil }
-        words.removeFirst()
-        if words.first == "on", words.count > 1 { words.removeFirst() }
+        guard let verb = words.first else { return nil }
+        let setting = setting(words)
+        guard setting != nil || verbs.contains(verb) else { return nil }
+        words = setting?.rest ?? Array(words.dropFirst())
+        if setting == nil, words.first == "on", words.count > 1 { words.removeFirst() }
         if words.first == "the", words.count > 1 { words.removeFirst() }
         guard (1...8).contains(words.count), weighed.isDisjoint(with: words) else { return nil }
         let name = words.joined(separator: " ")
         // “Press Enter” means the key, and a key sent to the wrong place is not certain.
-        if verb != "click", verb != "tap", KeyCombo(words.joined(separator: "+")) != nil { return nil }
-        var ask = PressAsk(name: name)
+        if setting == nil, verb != "click", verb != "tap", KeyCombo(words.joined(separator: "+")) != nil { return nil }
+        var ask = PressAsk(name: name, kinds: setting?.kinds ?? [], wants: setting?.on)
         if let noun = nouns.first(where: { words.count > $0.words.count && Array(words.suffix($0.words.count)) == $0.words }) {
             ask.short = words.dropLast(noun.words.count).joined(separator: " ")
-            ask.kinds = noun.kinds
+            if setting != nil {
+                let kinds: Set<String> = noun.words == ["box"] ? ["CheckBox"] : noun.kinds
+                ask.kinds.formIntersection(kinds)
+                guard !ask.kinds.isEmpty, noun.words != ["tab"] else { return nil }
+            } else { ask.kinds = noun.kinds }
         }
         // One letter is as likely to be a drawn sign, such as the × that closes something, as a name.
         func names(_ text: String) -> Bool { !pointing.contains(text) && (text.count > 1 || text.allSatisfy(\.isNumber)) }
@@ -109,6 +137,9 @@ package enum PressWords {
         guard !all.isEmpty else { return .none }
         guard all.count == 1, let item = all.first, found.contains(where: { $0.front && !$0.items.isEmpty }), item.enabled, item.bounds != nil,
               !["Slider", "Splitter", "Incrementor"].contains(item.kind) else { return .several }
+        if let wants = ask.wants {
+            guard ask.kinds.contains(item.kind), (item.kind == "RadioButton" ? item.selected : item.checked) == !wants else { return .several }
+        }
         return .one(item)
     }
 }
@@ -118,15 +149,17 @@ package enum PressWords {
     private let list: @MainActor () async -> [WindowControls], full: @MainActor () async -> [WindowControls]
     private let holds: @MainActor (CGRect, CGPoint, pid_t) -> Bool
     private let reacted: @Sendable () async -> Bool
-    private var target: (step: Step, place: CGRect, pid: pid_t)?
+    private let setting: @Sendable (WindowControls.Item, pid_t) -> Bool?
+    private var target: (step: Step, item: WindowControls.Item, pid: pid_t, wants: Bool?)?
 
     package convenience init(eyes: Eyes, target: @escaping @MainActor () -> pid_t?) {
         self.init(list: { await eyes.listed(target: target()) }, full: { await eyes.read(target: target(), depth: .full) },
                   holds: { WindowControls.onTop($0, at: $1, pid: $2) }, reacted: { await eyes.reacted() })
     }
     init(list: @escaping @MainActor () async -> [WindowControls], full: @escaping @MainActor () async -> [WindowControls],
-         holds: @escaping @MainActor (CGRect, CGPoint, pid_t) -> Bool, reacted: @escaping @Sendable () async -> Bool) {
-        self.list = list; self.full = full; self.holds = holds; self.reacted = reacted
+         holds: @escaping @MainActor (CGRect, CGPoint, pid_t) -> Bool, reacted: @escaping @Sendable () async -> Bool,
+         setting: @escaping @Sendable (WindowControls.Item, pid_t) -> Bool? = WindowControls.setting) {
+        self.list = list; self.full = full; self.holds = holds; self.reacted = reacted; self.setting = setting
     }
     package func fits(_ request: String) -> Bool { PressWords.parse(request) != nil }
     package func step(for request: String) async -> Step? {
@@ -141,8 +174,9 @@ package enum PressWords {
             item = again
         }
         guard let place = item.bounds, let pid = windows.first(where: { $0.backgroundApp == nil })?.window?.pid, holds(place, item.point, pid) else { return nil }
+        if let wants = ask.wants, setting(item, pid) != !wants { return nil }
         let step = Step(.click(item.point, right: false, count: 1), note: item.name)
-        target = (step, place, pid)
+        target = (step, item, pid, ask.wants)
         return step
     }
     /// For the read-only probe: counts and times, never a label.
@@ -160,10 +194,21 @@ package enum PressWords {
             + " · \(offered) everyday commands in its menus, read in \(menuMs) ms"
     }
     package func stands(_ step: Step) -> Bool {
-        guard let target, target.step == step, case .click(let point, _, _) = step.move else { return false }
-        return holds(target.place, point, target.pid)
+        guard let target, target.step == step, let place = target.item.bounds, holds(place, target.item.point, target.pid) else { return false }
+        return target.wants.map { setting(target.item, target.pid) == !$0 } ?? true
     }
-    package func watch(_ step: Step) async -> @Sendable () async -> Bool { reacted }
+    package func watch(_ step: Step) async -> @Sendable () async -> Bool {
+        guard let target, target.step == step, let wants = target.wants else { return reacted }
+        // A blinking caret elsewhere is not evidence that a switch moved.
+        return { [setting] in
+            let deadline = Marks.now + 0.4
+            repeat {
+                if setting(target.item, target.pid) == wants { return true }
+                try? await Task.sleep(for: .milliseconds(12))
+            } while !Task.isCancelled && Marks.now < deadline
+            return false
+        }
+    }
 }
 
 /// A command in an app's own menus, as the app reports it.

@@ -36,6 +36,29 @@
 - **Read the long stuff.** Ask it to go through a feed, thread or chat and tell you what matters.
 - **Pick up where it left off.** Unfinished tasks wait under **Sessions**, ready to resume.
 
+## Open-source Skydive alternatives
+
+<table>
+<tr><th colspan="5" align="left">⚡ Skynoob was the fastest of the four Mac agents<br><sub>Our preview build finished first on 75% of tasks and got every task right.</sub></th></tr>
+<tr><th width="236" align="left">Mac app</th><th width="150"><img src="docs/art/icon.png" alt="" width="21" height="21" align="absmiddle"> Skynoob</th><th width="135">Dardo</th><th width="150">Open Skydive</th><th width="135">Freefall</th></tr>
+<tr><td>App price</td><td align="center"><b>Free</b></td><td align="center">Free</td><td align="center">Free</td><td align="center">Free</td></tr>
+<tr><td>ChatGPT sign-in</td><td align="center"><b>Built in</b></td><td align="center">Codex CLI</td><td align="center">Codex CLI</td><td align="center">Codex CLI</td></tr>
+<tr><td>Run a local model</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>OpenRouter in the app</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>Type a request</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>Talk without holding a key</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center">With Claude</td><td align="center">Live mode</td><td align="center">Live mode</td></tr>
+<tr><td>On-device speech recognition</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center">Opt-in</td><td align="center">Opt-in</td></tr>
+<tr><td>Keep using your mouse</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>Hear audio from Mac apps</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td></tr>
+<tr><td>Stop shortcut</td><td align="center"><b>Esc</b></td><td align="center">Esc twice</td><td align="center">Esc twice</td><td align="center">Esc twice</td></tr>
+<tr><td>Notarized by Apple</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td></tr>
+<tr><td>Minimum macOS</td><td align="center"><b>27</b></td><td align="center">14</td><td align="center">14</td><td align="center">14</td></tr>
+<tr><th colspan="5" align="left">Head-to-head · Skynoob preview build · Times for tasks all four completed</th></tr>
+<tr><td>Correct results</td><td align="center"><b>100%</b></td><td align="center">75%</td><td align="center">87.5%</td><td align="center">100%</td></tr>
+<tr><td>Median first action</td><td align="center"><b>0.96 s</b></td><td align="center">4.55 s</td><td align="center">5.01 s</td><td align="center">4.68 s</td></tr>
+<tr><td>Median time to result</td><td align="center"><b>1.88 s</b></td><td align="center">4.56 s</td><td align="center">5.01 s</td><td align="center">5.52 s</td></tr>
+</table>
+
 ## See it in action
 
 **“How much is the burgundy iPhone 18 Pro Max with 512 GB?”**

@@ -51,6 +51,20 @@ struct WindowKey: Sendable, Equatable {
         let cocoa = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
         return CGWindowID(exactly: NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0))
     }
+    /// The window the agent means at `point`. Its pictures leave this app's own windows out, so what it aims at lies behind them.
+    @MainActor static func meant(at point: CGPoint) -> CGWindowID? {
+        let cocoa = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        return behind(Set(NSApplication.shared.windows.map(\.windowNumber))) { NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: $0) }
+    }
+    /// The first window from the top that is not one of `own`; `next` names the one below another.
+    static func behind(_ own: Set<Int>, next: (Int) -> Int) -> CGWindowID? {
+        var number = 0
+        for _ in 0...own.count {
+            number = next(number)
+            if !own.contains(number) { return number > 0 ? CGWindowID(exactly: number) : nil }
+        }
+        return nil
+    }
     static func desktop() -> [WindowKey] {
         visible().filter { $0.pid != getpid() }
     }

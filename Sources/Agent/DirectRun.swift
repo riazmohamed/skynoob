@@ -192,7 +192,12 @@ extension DirectAgent {
         }
         guard ripe else { try await beat(untilRipe()); return .again }
         guard let step = run.candidate?.step else { return .again }
-        guard shortcuts.stands(step) else { run.candidate = nil; return .again }
+        guard shortcuts.stands(step) else {
+            // A scroll without a baseline can stay unverifiable even after another survey.
+            if case .glide = step.move { run.tried = words }
+            run.candidate = nil
+            return .again
+        }
         run.tried = words; run.candidate = nil
         run.dropQuestions()
         let told = if case .key = step.move { step.note } else { step.summary }

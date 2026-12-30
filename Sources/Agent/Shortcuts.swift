@@ -129,23 +129,26 @@ package enum ScrollWords {
     }
     /// What was found at one sampled point: the scrolling panes it sits in, innermost first, as frames.
     /// `web` marks a point inside a web page: browsers do not report a pane inside a page, so there may be one that cannot be seen here.
-    struct Sample: Equatable { var point: CGPoint; var panes: [CGRect]; var unread = false; var web = false }
+    struct Sample: Equatable { var point: CGPoint; var panes: [CGRect]; var unread = false; var web = false; var bar: AXUIElement? }
+    typealias Position = @MainActor @Sendable () -> Double?
+    typealias Survey = (target: Target, position: Position?)
 
     private static func child(_ element: AXUIElement, _ name: String) -> AXUIElement? {
         element.attr(name)
     }
     package static func frame(_ element: AXUIElement) -> CGRect? { element.bounds }
     /// Whether the app says this element scrolls along that axis.
-    private static func scrolls(_ element: AXUIElement, vertical: Bool) -> Bool {
-        let role = Reach.text(element, "AXRole")
-        if role == "AXScrollArea" {
-            let bar: CFTypeRef? = element.attr(vertical ? "AXVerticalScrollBar" : "AXHorizontalScrollBar")
-            return bar != nil
+    private static func scrolling(_ element: AXUIElement, role: String, vertical: Bool) -> (yes: Bool, bar: AXUIElement?) {
+        if role == kAXScrollAreaRole {
+            let bar = child(element, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute)
+            return (bar != nil, bar)
         }
-        if role == "AXWebArea" { return true }
+        if role == "AXWebArea" { return (true, nil) }
+        if role == kAXApplicationRole { return (false, nil) }
         let actions = Reach.actions(element)
-        return vertical ? actions.contains("AXScrollDownByPage") || actions.contains("AXScrollUpByPage")
-                        : actions.contains("AXScrollLeftByPage") || actions.contains("AXScrollRightByPage")
+        let yes = vertical ? actions.contains("AXScrollDownByPage") || actions.contains("AXScrollUpByPage")
+                           : actions.contains("AXScrollLeftByPage") || actions.contains("AXScrollRightByPage")
+        return (yes, nil)
     }
     /// A scroll area and the page inside it report the same frame: that is one pane, not two.
     static func same(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -160,7 +163,9 @@ package enum ScrollWords {
             let inside = samples.filter { $0.panes.first.map { same($0, pane) } == true }
             // A pane inside another, or a page that could not be read, anywhere in it: not certain.
             // It must also take up at least half of what was sampled: a small pane in a window of other things is not plainly what is meant.
-            guard !inside.isEmpty, inside.count * 2 >= samples.count, inside.allSatisfy({ $0.panes.count == 1 && !$0.unread && (pages || !$0.web) }),
+            // With `pages`, bare paper between the parts of a page is as good as the parts, once any of them shows the page is being reported.
+            let reported = inside.contains { !$0.unread }
+            guard !inside.isEmpty, inside.count * 2 >= samples.count, inside.allSatisfy({ $0.panes.count == 1 && (pages ? reported : !$0.unread && !$0.web) }),
                   !samples.contains(where: { $0.panes.dropFirst().contains { same($0, pane) } }) else { return nil }
             let seen = pane.intersection(window)
             let centre = CGPoint(x: seen.midX, y: seen.midY)
@@ -182,12 +187,12 @@ package enum ScrollWords {
 
     /// The scrolling pane under a point, as much of it as its window shows; the window itself when the app names no pane there.
     package static func pane(at point: CGPoint) -> CGRect? {
-        guard var current = Reach.element(at: point) else { return nil }
+        guard var current = Reach.meant(at: point) else { return nil }
         var found: CGRect?
         for _ in 0..<60 {
             let role = Reach.text(current, "AXRole")
             if role == "AXWindow" { return frame(current).map { found?.intersection($0) ?? $0 } }
-            if found == nil, scrolls(current, vertical: true) {
+            if found == nil, scrolling(current, role: role, vertical: true).yes {
                 // A page reported at its full length sits in the scroll area that shows it: that is the part on screen.
                 if role == "AXWebArea", let parent = child(current, "AXParent"), Reach.text(parent, "AXRole") == "AXScrollArea", let outer = frame(parent) { found = outer }
                 else { found = frame(current) }
@@ -200,8 +205,15 @@ package enum ScrollWords {
 
     /// Reads the frontmost window. Nil when no single pane can be meant, or the app took too long to say.
     package static func target(vertical: Bool, pages: Bool = false) -> Target? {
-        guard let seen = read(vertical: vertical) else { return nil }
-        return choose(seen.samples, focus: seen.focus, window: seen.window, pages: pages)
+        survey(vertical: vertical, pages: pages)?.target
+    }
+    static func survey(vertical: Bool, pages: Bool) -> Survey? {
+        guard let seen = read(vertical: vertical), let target = choose(seen.samples, focus: seen.focus, window: seen.window, pages: pages) else { return nil }
+        guard let bar = seen.samples.first(where: { $0.point == target.point })?.bar else { return (target, nil) }
+        return (target, {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == Reach.owner(bar) else { return nil }
+            return bar.attr(kAXValueAttribute)
+        })
     }
     /// What the frontmost window reports, in plain words, for checking the choice by eye.
     package static func describe(vertical: Bool) -> String {
@@ -220,35 +232,61 @@ package enum ScrollWords {
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.15)
         guard let window = child(root, "AXFocusedWindow") ?? child(root, "AXMainWindow"), let bounds = frame(window), bounds.width > 120, bounds.height > 120 else { return nil }
-        var known = [AXUIElement: Bool]()
-        func chain(from start: AXUIElement) -> (panes: [CGRect], unread: Bool, web: Bool)? {
+        // Siblings share the same path out of the window. Read each ancestor just once per survey, never across requests.
+        typealias Part = (role: String, parent: AXUIElement?, scroll: (yes: Bool, bar: AXUIElement?), frame: CGRect?)
+        var known = [AXUIElement: Part]()
+        func part(_ element: AXUIElement) -> Part {
+            if let saved = known[element] { return saved }
+            let role: String, parent: AXUIElement?
+            var result: CFArray?
+            let keys = [kAXRoleAttribute, kAXParentAttribute] as CFArray
+            if AXUIElementCopyMultipleAttributeValues(element, keys, [], &result) == .success,
+               let values = result as? [AnyObject], values.count == 2, let kind = values[0] as? String {
+                role = kind
+                parent = AXUIElement.checkedAttribute(values[1], as: AXUIElement.self)
+            } else {
+                role = Reach.text(element, kAXRoleAttribute)
+                parent = child(element, kAXParentAttribute)
+            }
+            let scroll = scrolling(element, role: role, vertical: vertical)
+            let found: Part = (role, parent, scroll, scroll.yes ? frame(element) : nil)
+            known[element] = found
+            return found
+        }
+        func chain(from start: AXUIElement) -> (panes: [CGRect], unread: Bool, web: Bool, bar: AXUIElement?)? {
+            var bar: AXUIElement?
             var frames = [CGRect](), current = start, unread = false, web = false
             for _ in 0..<60 {
                 guard ProcessInfo.processInfo.systemUptime - began < 0.3 else { return nil }
-                let scrolling = known[current] ?? scrolls(current, vertical: vertical)
-                known[current] = scrolling
+                let here = part(current)
+                if here.role == kAXApplicationRole { break }
                 var wrapped = false
-                if scrolling, Reach.text(current, "AXRole") == "AXWebArea" {
+                if here.role == "AXWebArea" {
                     web = true
-                    // A point that lands on the page itself, not on anything in it, means the page's contents are not being reported.
                     if current == start { unread = true }
-                    // Some browsers report the page at its full length inside the scroll area that shows it: that pair is one pane, the scroll area.
-                    if let parent = child(current, "AXParent"), Reach.text(parent, "AXRole") == "AXScrollArea", scrolls(parent, vertical: vertical) { wrapped = true }
+                    // A full-length page and the scroll area showing it are one pane.
+                    if let parent = here.parent {
+                        let outer = part(parent)
+                        wrapped = outer.role == kAXScrollAreaRole && outer.scroll.yes
+                    }
                 }
-                if scrolling, !wrapped, let frame = frame(current), !frames.contains(where: { same($0, frame) }) { frames.append(frame) }
-                guard let parent = child(current, "AXParent"), Reach.text(parent, "AXRole") != "AXApplication" else { break }
+                if !wrapped, let frame = here.frame, !frames.contains(where: { same($0, frame) }) {
+                    if frames.isEmpty { bar = here.scroll.bar }
+                    frames.append(frame)
+                }
+                guard let parent = here.parent else { break }
                 current = parent
             }
-            return (frames, unread, web)
+            return (frames, unread, web, bar)
         }
         var samples = [Sample]()
         for fy in [0.3, 0.5, 0.7] {
             // Out to the edges as well, where a narrow side pane sits.
             for fx in [0.08, 0.25, 0.5, 0.75, 0.92] {
                 let point = CGPoint(x: (bounds.minX + bounds.width * fx).rounded(), y: (bounds.minY + bounds.height * fy).rounded())
-                guard let hit = Reach.element(at: point), Reach.owner(hit) == pid else { continue }
+                guard let hit = Reach.meant(at: point), Reach.owner(hit) == pid else { continue }
                 guard let found = chain(from: hit) else { return nil }
-                samples.append(Sample(point: point, panes: found.panes, unread: found.unread, web: found.web))
+                samples.append(Sample(point: point, panes: found.panes, unread: found.unread, web: found.web, bar: found.bar))
             }
         }
         var focus: [CGRect]?
@@ -554,22 +592,37 @@ package struct SeenLine: Sendable, Equatable {
 /// Carries out a standalone scroll request when the pane is certain.
 @MainActor package final class LocalScroll: Shortcuts {
     private let look: @Sendable (CGRect) -> [UInt8]?
+    private let ready: @MainActor @Sendable () async -> Bool
     private let changed: @Sendable ([UInt8]?, CGRect) async -> Bool
-    private var pane: (step: Step, rect: CGRect)?
+    package var waitingForFrame: @MainActor () -> Bool = { false }
+    var survey: @MainActor (Bool, Bool) -> Panes.Survey? = Panes.survey
+    private var pane: (step: Step, rect: CGRect, position: Panes.Position?)?
+    private enum Before { case frame([UInt8]), bar(Double) }
+    private var before: Before?
     /// The last scroll made here: which way, how far, in a pane of what size, and when.
     private var last: (dx: Int, dy: Int, size: CGSize, at: Double)?
     private var size = CGSize.zero
     /// `look` reads how part of the screen looks now; `changed` says whether it has come to look different since.
     private let pages: Bool
-    package init(pages: Bool = false, look: @escaping @Sendable (CGRect) -> [UInt8]?,
+    package init(pages: Bool = false, ready: @escaping @MainActor @Sendable () async -> Bool = { true }, look: @escaping @Sendable (CGRect) -> [UInt8]?,
                  changed: @escaping @Sendable ([UInt8]?, CGRect) async -> Bool) {
         self.pages = pages
+        self.ready = ready
         self.look = look
         self.changed = changed
     }
     package func fits(_ request: String) -> Bool { ScrollWords.parse(request) != nil }
     package func step(for request: String) async -> Step? {
-        guard let ask = ScrollWords.parse(request), let target = Panes.target(vertical: ask.dy != 0, pages: pages) else { return nil }
+        guard let ask = ScrollWords.parse(request), !Task.isCancelled else { return nil }
+        before = nil
+        let target: Panes.Target, position: Panes.Position?
+        if waitingForFrame(), let early = survey(ask.dy != 0, pages), let read = early.position, read()?.isFinite == true {
+            (target, position) = (early.target, read)
+        } else {
+            // A window may have changed while waiting for capture to start. Choose again after the wait.
+            guard await ready(), !Task.isCancelled, let found = survey(ask.dy != 0, pages) else { return nil }
+            (target, position) = found
+        }
         var far = ask.distance(in: ask.dy != 0 ? target.size.height : target.size.width)
         // "Back up" right after a scroll down means back to where it was: the same distance, the other way.
         if ask.back, ask.amount == .usual, let last, ProcessInfo.processInfo.systemUptime - last.at < 120, last.size == target.size,
@@ -578,14 +631,35 @@ package struct SeenLine: Sendable, Equatable {
         size = target.size
         // The middle of the pane, where its contents are: that is where a scroll shows.
         let size = CGSize(width: min(target.size.width * 0.8, 900), height: min(target.size.height * 0.8, 700))
-        pane = (step, CGRect(x: target.point.x - size.width / 2, y: target.point.y - size.height / 2, width: size.width, height: size.height))
+        pane = (step, CGRect(x: target.point.x - size.width / 2, y: target.point.y - size.height / 2, width: size.width, height: size.height), position)
         return step
     }
+    package func stands(_ step: Step) -> Bool {
+        guard let pane, pane.step == step else { return false }
+        // A spoken request may have waited since the survey. Measure just before sending the wheel event.
+        before = nil
+        if let patch = look(pane.rect) { before = .frame(patch) }
+        else if let value = pane.position?(), value.isFinite { before = .bar(value) }
+        return before != nil
+    }
     package func watch(_ step: Step) async -> @Sendable () async -> Bool {
-        guard let pane, pane.step == step, let before = look(pane.rect) else { return { false } }
-        if case .glide(_, let dx, let dy) = step.move { last = (dx, dy, size, ProcessInfo.processInfo.systemUptime) }
+        guard let pane, pane.step == step, case .glide(_, let dx, let dy) = step.move else { return { false } }
+        last = (dx, dy, size, ProcessInfo.processInfo.systemUptime)
+        if case .bar(let before) = before, let position = pane.position {
+            let forward = (dy == 0 ? dx : dy) > 0
+            return {
+                let deadline = Marks.now + 0.5
+                repeat {
+                    guard !Task.isCancelled, let now = await position(), now.isFinite else { return false }
+                    if forward ? now > before : now < before { return true }
+                    try? await Task.sleep(for: .milliseconds(10))
+                } while Marks.now < deadline
+                return false
+            }
+        }
         let rect = pane.rect, changed = changed
-        return { await changed(before, rect) }
+        guard case .frame(let patch) = before else { return { false } }
+        return { await changed(patch, rect) }
     }
 }
 
@@ -621,7 +695,7 @@ package enum Snap {
     }
     /// Looks at what the app reports around the point. Nil leaves the click exactly where the model put it.
     @MainActor package static func nearby(_ point: CGPoint, reach: CGFloat = 14) -> CGPoint? {
-        guard let hit = Reach.element(at: point) else { return nil }
+        guard let hit = Reach.meant(at: point) else { return nil }
         if control(hit) != nil { return nil }
         let pid = Reach.owner(hit)
         var frames = [CGRect]()
@@ -629,7 +703,7 @@ package enum Snap {
             for step in 0..<8 {
                 let angle = Double(step) * .pi / 4
                 let probe = CGPoint(x: point.x + CGFloat(cos(angle)) * radius, y: point.y + CGFloat(sin(angle)) * radius)
-                guard let near = Reach.element(at: probe), Reach.owner(near) == pid, let frame = control(near), !frames.contains(frame) else { continue }
+                guard let near = Reach.meant(at: probe), Reach.owner(near) == pid, let frame = control(near), !frames.contains(frame) else { continue }
                 frames.append(frame)
             }
         }

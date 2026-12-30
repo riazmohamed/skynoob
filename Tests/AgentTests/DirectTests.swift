@@ -962,6 +962,19 @@ import Testing
         #expect(ScrollAsk(dx: 0, dy: 1, amount: .pages(2)).distance(in: 1000) == 1800)
     }
 
+    @Test func aGlideStartsFastAndGoesExactlyAsFarAsAsked() {
+        for far in [0, 1, -50, 100, 724, -724, 30_000, 200_000] {
+            let moves = Hands.moves(dx: 0, dy: far), sizes = moves.map { abs($0.dy) }
+            #expect(moves.reduce(0) { $0 + $1.dy } == far && moves.allSatisfy { $0.dx == 0 && $0.dy * far >= 0 }, "\(far)")
+            #expect(zip(sizes, sizes.dropFirst()).allSatisfy { $0 >= $1 - 1 }, "\(far)")
+        }
+        #expect(Hands.moves(dx: 724, dy: 0).prefix(2).reduce(0) { $0 + $1.dx } > 200)
+        for distance in stride(from: 1, through: 2_000, by: 7) {
+            let moves = Hands.moves(dx: -distance, dy: distance / 3)
+            #expect(moves.reduce(0) { $0 + $1.dx } == -distance && moves.reduce(0) { $0 + $1.dy } == distance / 3)
+            #expect(moves.allSatisfy { $0.dx < 0 && $0.dy >= 0 })
+        }
+    }
     @Test func onlyAPaneThatCannotBeMistakenIsChosen() {
         let window = CGRect(x: 0, y: 0, width: 1000, height: 800)
         let page = CGRect(x: 0, y: 60, width: 1000, height: 740), side = CGRect(x: 0, y: 60, width: 240, height: 740), list = CGRect(x: 240, y: 60, width: 760, height: 740)
@@ -991,6 +1004,10 @@ import Testing
         let site = [Panes.Sample(point: CGPoint(x: 500, y: 400), panes: [page], web: true)]
         #expect(Panes.choose(site, focus: [page], window: window) == nil)
         #expect(Panes.choose(site, focus: [page], window: window, pages: true)?.point == CGPoint(x: 500, y: 400))
+        // The bare paper between the parts of a page is the page too, but a page that reports nothing at all could be anything.
+        let bare = Panes.Sample(point: CGPoint(x: 500, y: 560), panes: [page], unread: true, web: true)
+        #expect(Panes.choose(site + [bare], focus: [page], window: window, pages: true)?.point == CGPoint(x: 500, y: 400))
+        #expect(Panes.choose([bare], focus: [page], window: window, pages: true) == nil)
         // One pane found, but the keyboard is in another one too narrow to have been sampled: not certain.
         #expect(Panes.choose([sample(500, 400, [list]), sample(750, 400, [list])], focus: [CGRect(x: 0, y: 60, width: 150, height: 740)], window: window) == nil)
         // The one pane there is covers only a corner of the window: not certain.
@@ -1014,6 +1031,142 @@ import Testing
         return Revision(range: (now - 0.4)..<now, words: [], transcript: Fragment(start: now - 0.4, end: now, text: text, final: final))
     }
     private let glide = Step(.glide(CGPoint(x: 500, y: 400), dx: 0, dy: 560), note: "the only scrolling pane in the window")
+
+    @Test func onlyANewPlainScrollCanStartBeforeTheComposerReturnsTheKeys() {
+        let draft = DirectAgent.Draft(.current, session: "test")
+        #expect(draft.startsScroll("Scroll down"))
+        #expect(draft.startsScroll("scroll left 100 pixels"))
+        #expect(!draft.startsScroll("scroll until the menu appears"))
+        #expect(!draft.startsScroll("type scroll down"))
+        #expect(!DirectAgent.Draft(.current, session: "test", task: UUID()).startsScroll("scroll down"))
+        #expect(!DirectAgent.Draft(.current, session: "test", question: UUID()).startsScroll("scroll down"))
+        #expect(!DirectAgent.Draft(.queue, session: "test").startsScroll("scroll down"))
+        #expect(!DirectAgent.Draft(.replace, session: "test").startsScroll("scroll down"))
+    }
+
+    @Test func aSubmittedScrollStartsInTheSameTurnAndDoesNotRepeat() async {
+        let hands = RecordingHands(), log = Log(), brain = ScriptedBrain([])
+        let agent = make(brain, hands, log, FakeShortcuts(glide))
+        #expect(agent.submit("scroll down", for: agent.draft()))
+        #expect(hands.moves == [glide.move])
+        await wait { !agent.busy }
+        #expect(!agent.busy && hands.moves == [glide.move])
+        #expect(await brain.turns.isEmpty)
+    }
+
+    @Test func stoppingFromTheFirstStatusCannotLeaveAnImmediateScrollRunning() {
+        let hands = RecordingHands()
+        weak var running: DirectAgent?
+        let agent = DirectAgent(brain: ScriptedBrain([]), hands: hands, eyes: { shot }, status: { status in
+            if case .working = status { running?.cancel() }
+        })
+        running = agent
+        agent.shortcuts = FakeShortcuts(glide)
+        #expect(agent.submit("scroll down", for: agent.draft()))
+        #expect(!agent.busy && hands.moves.isEmpty)
+    }
+
+    private func coldScroll(_ position: @escaping Panes.Position, ready: @escaping @MainActor @Sendable () async -> Bool) -> LocalScroll {
+        let scroll = LocalScroll(ready: ready, look: { _ in nil }, changed: { _, _ in false })
+        scroll.waitingForFrame = { true }
+        scroll.survey = { _, _ in
+            (Panes.Target(point: CGPoint(x: 500, y: 400), size: CGSize(width: 1000, height: 800), why: "one pane"), position)
+        }
+        return scroll
+    }
+
+    @Test func aColdScrollUsesTheSameBarToVerifyOneMoveWithoutWaitingForCapture() async {
+        let brain = ScriptedBrain([]), hands = RecordingHands(), agent = make(brain, hands, Log(), FakeShortcuts(nil))
+        agent.shortcuts = coldScroll({ hands.moves.isEmpty ? 0 : 0.17 }, ready: { Testing.Issue.record("waited for capture"); return false })
+        #expect(agent.submit("scroll down", for: agent.draft()))
+        #expect(hands.moves == [glide.move])
+        await wait { !agent.busy }
+        #expect(!agent.busy && hands.moves == [glide.move])
+        #expect(await brain.turns.isEmpty)
+        #expect(agent.memory.recent.first?.steps.first?.contains("CONFIRMED:") == true)
+    }
+
+    @Test func aColdScrollOnlyCountsMovementAfterTheRequestAndInTheRightDirection() async throws {
+        let value = Mutex<Double?>(0.9)
+        let scroll = coldScroll({ value.withLock { $0 } }, ready: { false })
+        let candidate = await scroll.step(for: "scroll left")
+        let step = try #require(candidate)
+        value.withLock { $0 = 0.4 }
+        #expect(scroll.stands(step))
+        let moved = await scroll.watch(step)
+        value.withLock { $0 = 0.6 }
+        #expect(await !moved())
+        value.withLock { $0 = 0.3 }
+        #expect(await moved())
+        value.withLock { $0 = nil }
+        #expect(!scroll.stands(step))
+        #expect(await !moved())
+    }
+
+    @Test func aColdScrollWaitsForAFrameWhenTheBarHasNoUsableValue() async {
+        for missing: Double? in [nil, .nan, .infinity] {
+            let checks = Mutex(0)
+            let scroll = coldScroll({ missing }, ready: { checks.withLock { $0 += 1 }; return false })
+            #expect(await scroll.step(for: "scroll down") == nil)
+            #expect(checks.withLock { $0 } == 1)
+        }
+    }
+
+    @Test func aColdScrollWithoutABarChecksThePaneAgainOnceTheFrameArrives() async throws {
+        let ready = Mutex(false)
+        let scroll = LocalScroll(ready: { ready.withLock { $0 = true }; return true }, look: { _ in ready.withLock { $0 } ? [42] : nil },
+                                 changed: { patch, rect in patch == [42] && rect.midX == 750 })
+        scroll.waitingForFrame = { !ready.withLock { $0 } }
+        scroll.survey = { _, _ in
+            let point = CGPoint(x: ready.withLock { $0 } ? 750 : 500, y: 400)
+            return (Panes.Target(point: point, size: CGSize(width: 1000, height: 800), why: "one pane"), nil)
+        }
+        let candidate = await scroll.step(for: "scroll down")
+        let step = try #require(candidate)
+        #expect(step.move == .glide(CGPoint(x: 750, y: 400), dx: 0, dy: 560))
+        #expect(scroll.stands(step))
+        #expect(await scroll.watch(step)())
+    }
+
+    @Test func aFrameOnAnotherDisplayNeedsABarOrTheModelBeforeScrolling() async {
+        for hasBar in [true, false] {
+            let brain = ScriptedBrain([[glide, Step(.done(""))]]), hands = RecordingHands(), log = Log()
+            let agent = make(brain, hands, log, FakeShortcuts(nil))
+            let scroll = coldScroll({ hasBar ? (hands.moves.isEmpty ? 0 : 0.2) : nil }, ready: { true })
+            scroll.waitingForFrame = { false }
+            agent.shortcuts = scroll
+            #expect(agent.submit("scroll down", for: agent.draft()))
+            await wait { !agent.busy }
+            #expect(hands.moves == [glide.move])
+            #expect(await brain.turns.count == (hasBar ? 0 : 1))
+        }
+    }
+
+    @Test func aColdScrollWithoutABeforeFrameIsLeftToTheModelOnce() async {
+        let brain = ScriptedBrain([[glide, Step(.done(""))]]), hands = RecordingHands(), log = Log()
+        let agent = make(brain, hands, log, FakeShortcuts(nil))
+        let checks = Mutex(0)
+        agent.shortcuts = LocalScroll(ready: { checks.withLock { $0 += 1 }; return false }, look: { _ in nil }, changed: { _, _ in false })
+        agent.submit("scroll down")
+        await wait { !agent.busy }
+        #expect(checks.withLock { $0 } == 1 && hands.moves == [glide.move])
+        #expect(await brain.turns.count == 1)
+    }
+
+    @Test func aTypedControlStartsReadingAheadButAScrollDoesNotScanAllTheControls() async {
+        let hands = RecordingHands(), log = Log(), shortcuts = FakeShortcuts(glide)
+        let agent = make(ScriptedBrain([]), hands, log, shortcuts)
+        var reads = 0
+        agent.anticipate = { reads += 1 }
+        agent.submit("scroll down")
+        #expect(reads == 0)
+        agent.cancel()
+        let next = make(ScriptedBrain([]), hands, log, shortcuts)
+        next.anticipate = { reads += 1 }
+        next.submit("click Orders")
+        #expect(reads == 1 && hands.moves.isEmpty)
+        next.cancel()
+    }
 
     @Test func aCertainScrollRunsHereAndTheModelIsNotAskedTheFinishedRequest() async {
         let brain = ScriptedBrain([[Step(.scroll(CGPoint(x: 1, y: 1), dx: 0, dy: 5)), Step(.done(""))]])

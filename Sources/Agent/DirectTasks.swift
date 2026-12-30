@@ -11,6 +11,9 @@ extension DirectAgent {
         package init(_ action: Action, session: String, task: UUID? = nil, question: UUID? = nil) {
             self.action = action; self.session = session; self.task = task; self.question = question
         }
+        package func startsScroll(_ text: String) -> Bool {
+            action == .current && task == nil && question == nil && ScrollWords.parse(text) != nil
+        }
         package var label: String {
             switch action {
             case .queue: "Queue a request"
@@ -29,7 +32,9 @@ extension DirectAgent {
         switch original.action {
         case .queue: enqueue(text)
         case .replace: replace(text)
-        case .current: submit(text)
+        case .current:
+            if original.startsScroll(text), !busy, shortcuts?.fits(text) == true { replace(text, immediate: true) }
+            else { submit(text) }
         }
         return true
     }
@@ -52,7 +57,9 @@ extension DirectAgent {
         steer()
     }
 
-    package func replace(_ request: String) {
+    package func replace(_ request: String) { replace(request, immediate: false) }
+
+    private func replace(_ request: String, immediate: Bool) {
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard active, !text.isEmpty else { return }
         screen?.resetReply()
@@ -60,7 +67,9 @@ extension DirectAgent {
         sealSpeech(); reset()
         source = .typed; words = text; instructions = text; settled = true
         firstWord = clock; lastWord = clock; wordsAt = clock
-        begin()
+        // Read named controls while the request box is closing, as we do while hearing a spoken request.
+        if shortcuts != nil, PressWords.parse(text) != nil { anticipate?() }
+        begin(immediate: immediate)
     }
 
     func invalidateRun() {
@@ -281,7 +290,7 @@ extension DirectAgent {
         checkpoint()
     }
 
-    func begin() {
+    func begin(immediate: Bool = false) {
         recentPlaces = memory.recent.first?.places ?? []
         lastClick = nil
         activation = UUID()
@@ -289,15 +298,18 @@ extension DirectAgent {
         current.started = work.clock.now()
         current.state = .running; current.order = memory.order(); current.queue = current.id
         checkpoint()
-        startJob()
+        startJob(immediate: immediate)
     }
 
-    private func startJob() {
+    private func startJob(immediate: Bool = false) {
         if stats == nil { stats = RunStats() }
         runner += 1
-        job = Task { [weak self, runner] in
+        let running = Job()
+        job = running
+        let work: @MainActor @Sendable () async -> Void = { [weak self, runner] in
             while let self, !Task.isCancelled, self.runner == runner, self.job != nil { await self.run(runner) }
         }
+        running.task = immediate ? Task.immediate(operation: work) : Task(operation: work)
     }
 
     package func cancel(interrupted: Bool = false) {

@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import Testing
 @testable import Agent
 
@@ -54,6 +55,76 @@ private func window(_ items: [WindowControls.Item], pid: pid_t = 1, behind: Bool
     }
 }
 
+@Suite struct SwitchWordsTests {
+    private func box(_ name: String, _ on: Bool?, kind: String = "CheckBox", at x: Double = 0) -> WindowControls.Item {
+        var box = item(name, kind, at: x)
+        if kind == "RadioButton" { box.selected = on == true } else { box.checked = on }
+        return box
+    }
+    @Test func aSwitchIsTurnedTheWayTheySaidAndNeverTheOther() throws {
+        func found(_ text: String, _ items: WindowControls.Item...) throws -> PressWords.Found { PressWords.choose(try #require(PressWords.parse(text)), among: [window(items)]) }
+        let off = box("Email alerts", false), on = box("Email alerts", true)
+        for said in ["turn on email alerts", "Turn email alerts on, please.", "switch on the Email alerts switch", "enable email alerts",
+                     "check the email alerts box", "tick email alerts"] {
+            #expect(try found(said, off) == .one(off), "\(said)")
+            #expect(try found(said, on) == .several, "it is on already: \(said)")
+        }
+        for said in ["turn off email alerts", "turn the email alerts off", "disable email alerts", "untick email alerts"] {
+            #expect(try found(said, on) == .one(on), "\(said)")
+            #expect(try found(said, off) == .several, "it is off already: \(said)")
+        }
+        // One that does not say which way it is, a link of that name, or two of them: the model looks.
+        #expect(try found("turn on email alerts", box("Email alerts", nil)) == .several)
+        #expect(try found("turn on email alerts", item("Email alerts", "Link")) == .several)
+        #expect(try found("turn on email alerts", off, item("Email alerts", "Link", at: 300)) == .several)
+        #expect(try found("turn on alerts", off) == .none)
+        let weekly = box("Weekly", false, kind: "RadioButton")
+        #expect(try found("choose weekly", weekly) == .one(weekly))
+        #expect(try found("select the weekly radio button", weekly) == .one(weekly))
+        for mismatch in ["select the weekly checkbox", "choose weekly switch", "enable weekly radio button", "select weekly tab"] {
+            #expect(PressWords.parse(mismatch) == nil)
+        }
+        #expect(try found("tick weekly checkbox", box("Weekly", false, kind: "Switch")) == .none)
+        #expect(try found("choose weekly", box("Weekly", true, kind: "RadioButton")) == .several)
+        #expect(try found("select weekly", item("Weekly")) == .several)
+        for other in ["turn it on", "turn on", "turn around", "check my email", "switch to email", "select all", "turn on auto delete", "choose"] {
+            #expect(PressWords.parse(other) == nil, "“\(other)” goes to the model")
+        }
+    }
+    /// A page reports a box together with its words, a whole row wide: a click in the middle of that landed on nothing.
+    @Test func aBoxReportedWithItsWordsIsPressedAtTheBox() {
+        let row = CGRect(x: 100, y: 200, width: 600, height: 20), square = CGRect(x: 100, y: 200, width: 20, height: 20)
+        #expect(WindowControls.spot("CheckBox", subrole: nil, in: row) == CGPoint(x: 110, y: 210))
+        #expect(WindowControls.spot("RadioButton", subrole: nil, in: row) == CGPoint(x: 110, y: 210))
+        #expect(WindowControls.spot("CheckBox", subrole: "AXSwitch", in: row) == CGPoint(x: 690, y: 210))
+        for kind in ["CheckBox", "Switch"] { #expect(WindowControls.spot(kind, subrole: nil, in: square) == CGPoint(x: 110, y: 210)) }
+        #expect(WindowControls.spot("Button", subrole: nil, in: row) == CGPoint(x: 400, y: 210))
+        for kind in ["CheckBox", "RadioButton", "Switch"] {
+            for x in [110.0, 690.0] {
+                #expect(WindowControls.spot(kind, subrole: nil, in: row, hits: { $0.x == x }) == CGPoint(x: x, y: 210))
+            }
+        }
+    }
+    @Test func aForeignPanelUnderTheComposerMustNotReceiveTheClick() {
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 300), point = CGPoint(x: 20, y: 20)
+        let own = WindowKey(pid: getpid(), id: 1, bounds: rect), target = WindowKey(pid: 11, id: 2, bounds: rect)
+        let panel = WindowKey(pid: 12, id: 3, bounds: rect, level: 3)
+        #expect(WindowControls.reaches(target.pid, at: point, owner: own.pid, windows: [own, target]))
+        for owner in [own.pid, panel.pid, 0] {
+            #expect(!WindowControls.reaches(target.pid, at: point, owner: owner, windows: [own, panel, target]))
+        }
+    }
+    /// This app's own box lay over a page's Search button, and the click meant for the button was given up.
+    @Test func whatIsMeantLiesBehindThisAppsOwnWindowsAndNoOther() {
+        func meant(_ stack: [Int], own: Set<Int>) -> CGWindowID? {
+            WindowKey.behind(own) { above in above == 0 ? stack.first ?? 0 : stack.firstIndex(of: above).flatMap { $0 + 1 < stack.count ? stack[$0 + 1] : nil } ?? 0 }
+        }
+        #expect(meant([7, 8, 30, 40], own: [7, 8]) == 30)
+        #expect(meant([30, 7, 40], own: [7]) == 30)
+        #expect(meant([7], own: [7]) == nil && meant([], own: [7]) == nil)
+    }
+}
+
 @MainActor @Suite struct LocalPressTests {
     private func press(_ quick: WindowControls, full: WindowControls? = nil, holds: Bool = true) -> LocalPress {
         LocalPress(list: { [quick] }, full: { [full ?? quick] }, holds: { _, _, _ in holds }, reacted: { true })
@@ -68,6 +139,20 @@ private func window(_ items: [WindowControls.Item], pid: pid_t = 1, behind: Bool
         #expect(await press(window([save], whole: false), full: window([save], whole: false)).step(for: "click save") == nil)
         // Something lies over it.
         #expect(await press(window([save]), holds: false).step(for: "click save") == nil)
+    }
+    @Test func aSwitchNeedsItsOwnStateChangeNotAnUnrelatedScreenChange() async throws {
+        var box = item("Alerts", "CheckBox")
+        box.checked = false
+        let state = Mutex(false), controls = window([box])
+        let press = LocalPress(list: { [controls] }, full: { [] }, holds: { _, _, _ in true }, reacted: { true }, setting: { _, _ in state.withLock { $0 } })
+        let step = try #require(await press.step(for: "enable alerts"))
+        #expect(press.stands(step))
+        let changed = await press.watch(step)
+        #expect(await changed() == false)
+        state.withLock { $0 = true }
+        #expect(!press.stands(step))
+        #expect(await changed())
+        #expect(await press.step(for: "enable alerts") == nil)
     }
     @Test func aButtonThatMovedWhileTheWordsWereWaitedOutIsNotPressed() async throws {
         final class Cover { var on = false }

@@ -108,8 +108,9 @@ package struct Tuning: Sendable, Equatable {
     package var instant = true
     /// The model is told when nothing on the screen changed after a click.
     package var missed = true
-    /// Experiment, off unless asked for: do that in web pages too. A browser does not report a pane inside a page, so which part would scroll cannot be known beforehand.
-    package var pages = false
+    /// Do that in web pages too. A browser does not report a pane inside a page, so the scroll goes to the middle of the page, to whatever scrolls
+    /// there, and the model is asked when nothing moved.
+    package var pages = true
     /// Experiment, off unless asked for: after opening an address, look only once the browser says the page has loaded and the screen is still.
     package var loaded = false
     /// The model can ask this Mac to scroll through several screens and hand back the writing on them, and can keep notes between screenshots.

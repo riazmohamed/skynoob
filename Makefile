@@ -14,7 +14,8 @@ package:
 # These executables live outside SwiftPM and each has its own @main.
 typecheck = swiftc -typecheck -swift-version 6 -warnings-as-errors -whole-module-optimization -package-name skynoob
 trials:
-	node --check Tests/ModelLatencyReport.mjs
+	node --test Tests/*.test.mjs
+	@set -e; for file in Tests/*.mjs; do node --check "$$file"; done
 	$(typecheck) -parse-as-library Tests/RefreshTrial.swift
 	@set -e; for file in Tests/*.swift; do \
 		case "$$file" in Tests/RefreshTrial.swift) continue ;; esac; \

@@ -51,9 +51,21 @@ struct Aim: Equatable {
         var found: AXUIElement?
         return AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success ? found : nil
     }
-    package static func owner(at point: CGPoint) -> pid_t? {
-        element(at: point).map { HostedControl($0)?.pid ?? owner($0) }
+    /// What the agent means at `point`: whatever is there, or what lies behind when this app's own window is in the way.
+    package static func meant(at point: CGPoint) -> AXUIElement? {
+        let hit = element(at: point)
+        if let hit, owner(hit) != getpid() { return hit }
+        // Another app's floating window can have no AX hit either, and is never looked behind.
+        guard let id = WindowKey.meant(at: point), hit != nil || WindowKey.hit(at: point) != id,
+              let pid = WindowKey.desktop().first(where: { $0.id == id })?.pid else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        var found: AXUIElement?
+        return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success ? found : nil
     }
+    package static func owner(at point: CGPoint) -> pid_t? { element(at: point).map(host) }
+    package static func meantOwner(at point: CGPoint) -> pid_t? { meant(at: point).map(host) }
+    private static func host(_ element: AXUIElement) -> pid_t { HostedControl(element)?.pid ?? owner(element) }
     package static func owner(_ element: AXUIElement) -> pid_t {
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
@@ -76,7 +88,7 @@ struct Aim: Equatable {
         let me = getpid()
         let wanted = element.map(owner).flatMap { $0 > 0 && $0 != me ? $0 : nil }
         // A floating window can have no AX hit. Never click through it to a normal window behind it.
-        let hit = wanted == nil ? WindowKey.hit(at: point) : nil
+        let hit = wanted == nil ? WindowKey.meant(at: point) : nil
         for row in rows {
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != me, let id = row[kCGWindowNumber as String] as? Int64,
                   let raw = row[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw), bounds.contains(point),
@@ -148,7 +160,7 @@ struct Aim: Equatable {
     static func wake(_ aim: Aim, at point: CGPoint, hovering: Bool) -> Bool? {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == aim.pid
         guard NSRunningApplication(processIdentifier: aim.pid)?.activationPolicy == .regular else { return nil }
-        let app = AXUIElementCreateApplication(aim.pid), element = element(at: point)
+        let app = AXUIElementCreateApplication(aim.pid), element = meant(at: point)
         AXUIElementSetMessagingTimeout(app, 0.1)
         let active = app.attr(kAXFrontmostAttribute) ?? front
         if active {

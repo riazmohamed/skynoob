@@ -365,8 +365,10 @@ package final class Eyes: Sendable {
     /// Starts the screen stream ahead of the first look. Does nothing when the stream is switched off.
     package func open() async {
         guard live, !Task.isCancelled, CGPreflightScreenCaptureAccess() else { return }
-        if prewarm { _ = try? await capture() }
-        else { _ = try? await running() }
+        // A background window-list read can stall AppKit's pending window changes for half a second.
+        let id = await MainActor.run { Self.activeDisplay() }
+        if prewarm { _ = try? await capture(on: id) }
+        else { _ = try? await running(id) }
     }
     package func close() { feed.withLock { let old = $0; $0 = nil; return old }?.stop() }
 
@@ -477,6 +479,19 @@ package final class Eyes: Sendable {
         }
         Marks.note("capture", since: began)
         return try encode(image, bounds: display.bounds)
+    }
+
+    package var waitingForFrame: Bool { live && feed.withLock({ $0 })?.newest == nil }
+
+    // Without a scroll position or before-frame, a successful first scroll could be repeated.
+    @MainActor package func readyToWatch() async -> Bool {
+        guard live else { return false }
+        let deadline = Marks.now + 0.3
+        repeat {
+            if feed.withLock({ $0 })?.newest != nil { return true }
+            try? await Task.sleep(for: .milliseconds(8))
+        } while !Task.isCancelled && Marks.now < deadline
+        return false
     }
 
     /// A coarse grid of brightness over one part of the screen (in screen points), read from the newest frame. Nil when no stream is running to read from.

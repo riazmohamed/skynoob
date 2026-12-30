@@ -117,7 +117,14 @@ import AppKit
     /// (two recognisers do not report in order) must not undo the stop or start the work again.
     var cut: Double?
     var settle: Task<Void, Never>?
-    var job: Task<Void, Never>?
+    // Immediate work can report status, be cancelled or finish before Task.immediate returns its handle.
+    @MainActor final class Job {
+        var task: Task<Void, Never>? { didSet { if cancelled { task?.cancel() } } }
+        private var cancelled = false
+        var isCancelled: Bool { cancelled || task?.isCancelled == true }
+        func cancel() { cancelled = true; task?.cancel() }
+    }
+    var job: Job?
     var runner = 0
     final class RunStats {
         let began = Marks.now

@@ -153,6 +153,16 @@ struct WindowControls: Sendable {
         return "Control"
     }
 
+    /// Where to press a control: its middle, except for a switch or a choice reported together with its words. That can be a whole row wide with
+    /// nothing in the middle, while the box is at one end and the words, which work as well in a page, at the other. A sliding switch comes last.
+    static func spot(_ kind: String, subrole: String?, in rect: CGRect, hits: (CGPoint) -> Bool = { _ in true }) -> CGPoint {
+        guard ["CheckBox", "RadioButton", "Switch"].contains(kind), rect.width > rect.height * 3 else { return CGPoint(x: rect.midX, y: rect.midY) }
+        let inset = min(rect.height / 2, 10), slides = kind == "Switch" || ["AXSwitch", "AXToggle"].contains(subrole)
+        let left = CGPoint(x: rect.minX + inset, y: rect.midY), right = CGPoint(x: rect.maxX - inset, y: rect.midY)
+        let usual = slides ? right : left, other = slides ? left : right
+        return !hits(usual) && hits(other) ? other : usual
+    }
+
     private static func item(_ element: AXUIElement, attributes: Attributes, kind: String, point: CGPoint) -> Item {
         let label = name(attributes.label, tab: kind == "Tab")
         var item = Item(kind: kind, name: label, point: point, enabled: attributes.get(kAXEnabledAttribute) ?? true,
@@ -219,7 +229,7 @@ struct WindowControls: Sendable {
         if let rect, rect.isEmpty && pane { return node }
         if role == "AXWebArea", !siteKnown { node.host = site(element.url) }
         if let rect, !rect.isEmpty, let kind = kind(branch, role: role, attributes: attributes) {
-            let point = CGPoint(x: rect.midX, y: rect.midY)
+            let point = spot(kind, subrole: attributes.get(kAXSubroleAttribute), in: rect) { hit(at: $0, pid: key.pid) == element }
             if key.owns(point, in: windows) {
                 var control = item(element, attributes: attributes, kind: kind, point: point)
                 control.bounds = rect
@@ -285,14 +295,36 @@ struct WindowControls: Sendable {
 }
 
 extension WindowControls {
-    /// Whether a listed control is what lies at its own point in its app's window. A sheet, a banner or a menu drawn over a control is not
-    /// on the list, and a step taken from the list alone would land on that instead. The app itself is asked, so what other apps have in
-    /// front does not matter: the list already leaves out what another window covers. True when the app cannot say.
-    static func onTop(_ place: CGRect, at point: CGPoint, pid: pid_t) -> Bool {
+    private static func hit(at point: CGPoint, pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
         var found: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success, let found, let frame = found.bounds else { return true }
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success else { return nil }
+        return found
+    }
+
+    static func setting(_ item: Item, pid: pid_t) -> Bool? {
+        guard let element = hit(at: item.point, pid: pid), let info = Attributes(element), let role: String = info.get(kAXRoleAttribute),
+              role == "AX" + item.kind, name(info.label) == item.name else { return nil }
+        if role == kAXRadioButtonRole, info.get(kAXSelectedAttribute) == true { return true }
+        return element.attr(kAXValueAttribute)
+    }
+
+    static func reaches(_ pid: pid_t, at point: CGPoint, owner: pid_t, windows: @autoclosure () -> [WindowKey]) -> Bool {
+        if owner > 0, owner != getpid() { return owner == pid }
+        return windows().first { $0.pid != getpid() && $0.bounds.contains(point) }?.pid == pid
+    }
+
+    // A floating dialog may cover a control without appearing in the list of normal windows.
+    static func onTop(_ place: CGRect, at point: CGPoint, pid: pid_t) -> Bool {
+        var top: AXUIElement?, owner: pid_t = 0
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &top) == .success, let top {
+            AXUIElementGetPid(top, &owner)
+        }
+        guard reaches(pid, at: point, owner: owner, windows: WindowKey.visible()) else { return false }
+        guard let frame = hit(at: point, pid: pid)?.bounds else { return true }
         // The control itself or something inside it. Anything larger is around it or over it, and the picture is left to tell which.
         return place.insetBy(dx: -3, dy: -3).contains(frame)
     }
